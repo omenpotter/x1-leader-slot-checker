@@ -195,3 +195,24 @@ test('reduced motion disables animation', async () => {
   assert.ok(parseFloat(dur) < 0.01, dur);
   await ctx.close();
 });
+
+
+test('live slot reconciliation advances past an already elapsed leader slot', async () => {
+  const { p, ctx, errors } = await page();
+  let processedSlot = 94438112; // recorded fixture epoch (updated by this test below)
+  await p.route('**/api/slot', (route) => route.fulfill({
+    status: 200, contentType: 'application/json',
+    body: JSON.stringify({ slot: processedSlot, commitment: 'processed' }),
+  }));
+  await p.goto(`${BASE}/?validator=${IDENTITY}`);
+  await p.waitForSelector('#results:not([hidden])');
+  const original = Number((await p.textContent('#n-slot')).replaceAll(',', ''));
+  assert.ok(Number.isSafeInteger(original));
+  processedSlot = original + 2;
+  await p.waitForFunction((before) => {
+    const current = Number(document.querySelector('#n-slot')?.textContent.replaceAll(',', ''));
+    return Number.isSafeInteger(current) && current > before;
+  }, original, { timeout: 8_000 });
+  assert.deepEqual(errors, []);
+  await ctx.close();
+});

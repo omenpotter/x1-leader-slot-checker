@@ -310,7 +310,7 @@
       <div class="cards">
         <div class="card"><span class="n">01 · RESOLVE</span><h3>Identify the validator</h3><p>Your key is checked as a 32-byte base58 public key. If it is a vote account, <code>getVoteAccounts</code> resolves it to the node identity that the leader schedule uses, along with stake, commission and delinquency.</p></div>
         <div class="card"><span class="n">02 · SCHEDULE</span><h3>Read the leader schedule</h3><p><code>getLeaderSchedule</code> is called with an identity filter for the current epoch and, when available, the next. Epoch-relative indices are converted to absolute slots with <code>getEpochSchedule</code> and grouped into consecutive leader windows.</p></div>
-        <div class="card"><span class="n">03 · ESTIMATE</span><h3>Estimate the timing</h3><p>Slot duration is averaged from <code>getRecentPerformanceSamples</code> (up to 15 one-minute samples). The countdown recalibrates against the live slot every 20 seconds, and the range shows the fastest and slowest recent samples.</p></div>
+        <div class="card"><span class="n">03 · ESTIMATE</span><h3>Estimate the timing</h3><p>Slot duration is averaged from <code>getRecentPerformanceSamples</code> (up to 15 one-minute samples). The countdown checks the processed X1 Mainnet slot about every 2 seconds while a report is open. Epoch status and recent-performance estimates refresh every 20 seconds; projected times remain estimates.</p></div>
       </div>
     </section>
 
@@ -413,6 +413,6 @@
 </footer>
 
 <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
-<script type="module" src="/assets/js/app.js"></script>
+<script type="module" src="/assets/js/app.js?v=slot-sync-20261202"></script>
 </body>
 </html>

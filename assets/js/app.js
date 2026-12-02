@@ -7,7 +7,8 @@ import {
 } from './core.js';
 
 const $ = (id) => document.getElementById(id);
-const CLOCK_MS = 20_000;          // live slot recalibration
+const CLOCK_MS = 20_000;          // epoch, health and slot-time estimate refresh
+const LIVE_SLOT_MS = 2_000;       // authoritative processed-slot refresh
 const REPORT_MS = 5 * 60_000;     // full schedule refresh
 const STALE_MS = 75_000;          // network data considered stale after this
 const PAGE_SIZE = 25;
@@ -17,6 +18,9 @@ const X1SPACE = 'https://x1space.xyz';
 const state = {
   clock: null,          // last /api/clock body
   clockOkAt: 0,
+  live: null,              // most recent processed slot from /api/slot
+  liveOkAt: 0,
+  liveInFlight: false,
   report: null,         // last /api/leader body
   key: '',
   view: { epoch: 'current', filter: 'upcoming', tz: 'local', page: 0 },
@@ -87,7 +91,8 @@ function setStatus(tone, text, retry) {
 
 /* ── network strip ───────────────────────────────────── */
 function currentAnchor() {
-  // Prefer whichever observation is most recent.
+  // Prefer a fresh, authoritative processed slot over slower confirmed/epoch snapshots.
+  if (state.live?.anchor && Date.now() - state.liveOkAt < 8_000) return state.live.anchor;
   const a = state.report?.anchor; const b = state.clock?.anchor;
   if (a && b) return a.at >= b.at ? a : b;
   return a || b || null;
@@ -105,9 +110,10 @@ function renderNetwork() {
   setText('net-health-text', stale ? 'Stale data' : c.health?.ok ? 'RPC healthy' : 'RPC degraded');
   const est = c.slotTime;
   const now = Date.now();
-  const slot = projectSlot(c.anchor, now, est.msPerSlot);
+  const anchor = currentAnchor();
+  const slot = projectSlot(anchor, now, est.msPerSlot);
   const ei = c.epochInfo;
-  const idx = Math.min(ei.slotsInEpoch, ei.slotIndex + (slot - c.anchor.slot));
+  const idx = Math.max(0, Math.min(ei.slotsInEpoch, ei.slotIndex + (slot - c.anchor.slot)));
   const pct = (idx / ei.slotsInEpoch) * 100;
   setText('net-epoch', fmtInt(ei.epoch));
   setText('net-slot', fmtInt(slot));
@@ -116,7 +122,7 @@ function renderNetwork() {
   $('net-bar-fill').style.width = `${pct.toFixed(2)}%`;
   $('net-bar').setAttribute('aria-valuenow', pct.toFixed(1));
   setText('net-progress', `Epoch ${pct.toFixed(1)}% · ${fmtInt(ei.slotsInEpoch - idx)} slots left`);
-  const age = Math.max(0, Math.round((now - c.anchor.at) / 1000));
+  const age = Math.max(0, Math.round((now - anchor.at) / 1000));
   setText('net-updated', `Updated ${age}s ago`);
 }
 
@@ -134,6 +140,35 @@ async function refreshClock() {
     const h = $('net-health');
     h.dataset.state = state.clock ? 'stale' : 'down';
     setText('net-health-text', state.clock ? 'Reconnecting…' : 'RPC unreachable');
+  }
+}
+
+/** Reconcile countdowns against the chain's processed slot, not just historical averages. */
+async function refreshLiveSlot() {
+  if (!state.report || document.visibilityState === 'hidden' || state.liveInFlight) return;
+  state.liveInFlight = true;
+  const requestedAt = Date.now();
+  try {
+    const body = await getJSON('/api/slot');
+    const receivedAt = Date.now();
+    if (!Number.isSafeInteger(body?.slot) || body.slot < 0) throw new Error('Invalid live slot');
+    // Keep the highest observed slot to avoid a misleading backwards countdown
+    // when an RPC replica briefly lags another replica.
+    if (!state.live || body.slot >= state.live.anchor.slot) {
+      state.live = { anchor: { slot: body.slot, at: Math.round((requestedAt + receivedAt) / 2) } };
+      state.liveOkAt = receivedAt;
+    }
+    const epoch = state.clock?.epochInfo;
+    const epochEnd = epoch && epoch.absoluteSlot + epoch.slotsInEpoch - epoch.slotIndex;
+    if (epochEnd && body.slot >= epochEnd) refreshClock();
+    tick();
+    renderTable();
+    renderTimeline();
+    scheduleNotification();
+  } catch {
+    // The slow clock remains a fallback. Do not mark an estimated slot as RPC-confirmed.
+  } finally {
+    state.liveInFlight = false;
   }
 }
 
@@ -167,6 +202,7 @@ async function loadReport(key, { quiet = false } = {}) {
     if (!quiet) state.view = { ...state.view, epoch: 'current', page: 0 };
     rememberRecent(key, body.validatorInfo?.name);
     renderReport();
+    refreshLiveSlot();
     const n = body.current.relativeSlots.length;
     setStatus(n ? 'ok' : 'warn', n
       ? `Live · ${fmtInt(n)} leader slots this epoch · observed ${new Date(body.observedAt).toLocaleTimeString()}`
@@ -490,11 +526,13 @@ function init() {
     }, null, 2));
   });
   $('notify-btn').addEventListener('click', toggleNotify);
-  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') { refreshClock(); if (state.report && Date.now() - state.report.anchor.at > REPORT_MS) loadReport(state.key, { quiet: true }); } });
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') { refreshClock(); refreshLiveSlot(); if (state.report && Date.now() - state.report.anchor.at > REPORT_MS) loadReport(state.key, { quiet: true }); } });
   renderRecent();
 
   refreshClock();
+  refreshLiveSlot();
   setInterval(refreshClock, CLOCK_MS);
+  setInterval(refreshLiveSlot, LIVE_SLOT_MS);
   setInterval(() => { if (state.report && document.visibilityState === 'visible') loadReport(state.key, { quiet: true }); }, REPORT_MS);
 
   const initial = normalizeKeyInput(new URLSearchParams(location.search).get('validator'));

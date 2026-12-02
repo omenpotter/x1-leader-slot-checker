@@ -4,6 +4,7 @@ import { installFixtureFetch, IDENTITY, VOTE } from '../helpers/fixture-fetch.mj
 import { validateProxyRequest, leaderReport, networkClock, parseValidatorInfo, findVoteAccount, upstream } from '../../api/_x1.js';
 import leaderHandler from '../../api/leader.js';
 import clockHandler from '../../api/clock.js';
+import slotHandler from '../../api/slot.js';
 import rpcHandler from '../../api/rpc.js';
 
 const call = (method, params) => JSON.stringify({ jsonrpc: '2.0', id: 1, method, params });
@@ -146,4 +147,23 @@ test('network clock reports degraded health', async (t) => {
   const body = await networkClock();
   assert.equal(body.health.ok, false);
   assert.match(body.health.message, /behind/);
+});
+
+
+test('live slot endpoint returns uncached processed slot', async (t) => {
+  const calls = []; const restore = installFixtureFetch({ calls }); t.after(restore);
+  const response = await slotHandler(new Request('https://x/api/slot'));
+  assert.equal(response.status, 200);
+  assert.match(response.headers.get('cache-control'), /no-store/);
+  const body = await response.json();
+  assert.equal(body.commitment, 'processed');
+  assert.ok(Number.isSafeInteger(body.slot));
+  const request = calls.find((c) => c.method === 'getSlot');
+  assert.deepEqual(request.params, [{ commitment: 'processed' }]);
+});
+
+test('live slot rejects unsupported method and invalid upstream slot', async (t) => {
+  assert.equal((await slotHandler(new Request('https://x/api/slot', { method: 'POST' }))).status, 405);
+  const restore = installFixtureFetch({ overrides: { getSlot: { result: 'invalid' } } }); t.after(restore);
+  assert.equal((await slotHandler(new Request('https://x/api/slot'))).status, 502);
 });
